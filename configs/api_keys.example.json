@@ -1,0 +1,6 @@
+{
+  "openai": "sk-...",
+  "gemini": "AIza...",
+  "huggingface": "hf_...",
+  "wandb": "wandb-..."
+}

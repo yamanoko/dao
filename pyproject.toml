@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diffusion-ao"
+version = "0.1.0"
+description = "Diffusion Activation Oracle: natural-language readout of diffusion model activations"
+requires-python = ">=3.11"
+dependencies = [
+    # Core ML
+    "torch>=2.3",
+    "diffusers>=0.31",
+    "transformers>=4.44",
+    "peft>=0.12",
+    "accelerate>=0.33",
+    "safetensors>=0.4",
+    "sentencepiece",
+    "protobuf",
+    # Data
+    "datasets<4.0",
+    "pandas",
+    "pyarrow>=26.0.1",  # CVE-2026-111497
+    "huggingface_hub",
+    "pillow",
+    "numpy",
+    "pyyaml",
+    "tqdm",
+    # API clients (only needed on the API machine)
+    "openai>=1.40",
+    "google-genai>=1.0",
+    # Reporting / eval
+    "matplotlib",
+    "wandb>=0.29.0",
+    "torchvision>=0.28.0",
+    "tensorboard>=2.21.0",
+    "ftfy>=6.3.1",
+    "scikit-learn>=1.7.2",
+    "scipy>=1.15",
+    "lpips>=0.1.4",
+    "dreamsim>=0.2.1",
+    "pytorch-fid>=0.3.0",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

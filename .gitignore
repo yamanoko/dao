@@ -1,0 +1,27 @@
+# API keys (never commit)
+configs/api_keys.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Data / caches / results (large, regenerable; written under paths.root)
+data*/
+results*/
+hf_home/
+logs/
+*.safetensors
+*.pt
+*.ckpt
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# user-specific experiment configs (templates live in configs/)
+configs/local/*
+!configs/local/README.md

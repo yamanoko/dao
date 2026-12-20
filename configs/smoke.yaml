@@ -1,0 +1,127 @@
+# Offline smoke test of the reading pipeline (no API calls): 00_smoke_check → 20 → 50 → 60 on a few prompts.
+# Same architecture as configs/reading.yaml, reduced sizes. Override paths.root with DAO_ROOT or --root.
+run_name: smoke
+paths:
+  root: /mnt/dao
+  data: data_smoke
+  derived: null
+  results: results
+  hf_home: hf_home
+  logs: logs
+
+diffusion:
+  model_id: stabilityai/stable-diffusion-3.5-medium
+  resolution: 512
+  num_inference_steps: 28
+  guidance_scale: 4.5
+  dtype: bfloat16
+  max_t5_sequence_length: 256
+
+capture:
+  layers: [8, 14]
+  step_indices: [1, 6, 13]
+  streams: [img, txt]
+  pool_img: 1
+  store_tokens: null
+  txt_drop_padding: true
+
+prompts:
+  train: 6
+  heldout: 2
+  mix: { llm: 0.0, diffusiondb: 0.0, parti: 1.0 }   # static prompts written by 00_smoke_check.py
+  nsfw_threshold: 0.2
+  llm_categories: [occupation]
+  llm_batch_size: 8
+  base_seed: 20260728
+
+api:
+  provider: openai
+  openai_model: gpt-5.6-luna
+  gemini_model: gemini-2.5-flash
+  reasoning_effort: low
+  gemini_thinking_budget: 0
+  max_concurrency: 2
+  use_batch: false
+
+qa:
+  t1_template_per_prompt: 1
+  t1_specific_per_prompt: 1
+  t2_template_per_prompt: 1
+  t2_specific_per_prompt: 1
+  validation_t1_template_per_prompt: 1
+  validation_t1_specific_per_prompt: 1
+  validation_t2_template_per_prompt: 1
+  validation_t2_specific_per_prompt: 1
+  train_eval_prompts: null
+  max_generation_rounds: 2
+  refill_extra_per_round: 2
+
+training:
+  decoder_model_id: meta-llama/Llama-3.1-8B-Instruct
+  lora: { r: 64, alpha: 128, dropout: 0.05 }
+  lr: 1.0e-4
+  adapter_lr: 2.0e-4
+  adapter_warmup_steps: 5
+  effective_batch_size: 8
+  micro_batch_size: 1
+  max_steps: 20
+  warmup_ratio: 0.1
+  weight_decay: 0.0
+  injection:
+    layer: 1
+    mode: embed_replace
+  adapter:
+    type: conv
+    hidden: 768
+    cond_dim: 256
+    groups: 32
+    stages: 2
+    stage_kernels: null
+    norm: group
+    dropout: 0.0
+    input_norm: false
+    param_budget: null
+  placeholder_token: " ?"
+  prompt_style:
+    system_prompt: false
+    activation_header: true
+  selector:
+    layers: [14]
+    step_indices: [6]
+    stream_mode: img
+    mix_strategy: uniform
+  token_sampling:
+    enabled: false
+    k_min: 8
+    k_max: 64
+  token_mask:
+    enabled: true            # exercises the optional input-mask path in the smoke run
+    site: input
+    block_size: 1
+    ratio_max: 0.75
+    distribution: beta
+    beta_start: [1, 4]
+    beta_end: [4, 1]
+    ramp_start_step: 2
+    ramp_end_step: 10
+  t1_ratio: 1.0
+  seed: 0
+  num_workers: 2
+  shuffle_buffer: 64
+  gradient_checkpointing: true
+  save_every_steps: 20
+  log_every_steps: 5
+  val_every_steps: 10
+  val_examples: 8
+  wandb:
+    enabled: false
+    project: diffusion-activation-oracle
+    entity: null
+    group: null
+    tags: []
+    mode: online
+
+eval:
+  max_new_tokens: 32
+  batch_size: 4
+  judge_provider: openai

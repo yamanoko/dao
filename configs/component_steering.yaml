@@ -1,0 +1,215 @@
+# Steering only the identified components (Appx. "Steering the Identified Components"):
+# 125 --param lora (LoRA on the top-8 components; directions red->blue door, dry->wet, vivid->grayscale, photo->oil painting)
+# -> 127 (neutral prompts + generation) -> 104 / 116 with configs/component_steering_eval.yaml.
+run_name: component_steering
+paths:
+  root: /mnt/dao          # parent of all outputs; override with DAO_ROOT
+  data: data_v1           # prompts.jsonl / activations / images / x0_previews / api_cache
+  derived: null           # qa/ and dataset/; null = same place as data
+  results: results        # run dirs <results>/<YYYYMMDD-HHMMSS>_<name>/
+  hf_home: hf_home        # Hugging Face cache (a local disk is recommended; override with HF_HOME)
+  logs: logs
+
+diffusion:
+  model_id: stabilityai/stable-diffusion-3.5-medium
+  resolution: 512
+  num_inference_steps: 28
+  guidance_scale: 4.5
+  dtype: bfloat16
+  max_t5_sequence_length: 256
+
+capture:
+  layers: [8, 14, 20]          # transformer blocks whose image-token outputs are recorded
+  step_indices: [6, 13, 21]    # denoising steps (0-based, of 28)
+  streams: [img]               # image stream of the conditional CFG branch
+  pool_img: 1
+  store_tokens: null           # keep the full 32x32 grid (1,024 tokens) for the convolutional projection module
+  txt_drop_padding: true
+  batch_size: 32               # images generated per batch (A100 40GB)
+  x0_previews: heldout         # x̂0 previews (VLM baseline input) only for held-out prompts
+
+prompts:
+  train: 500000
+  heldout: 1000
+  # Source shares of the training prompts (Tab. "Sources of the 500k training prompts").
+  # Sources that run out of unique prompts are back-filled from diffusiondb.
+  mix:
+    diffusiondb: 0.289
+    coco: 0.187
+    conceptual: 0.187
+    llm: 0.155               # LLM-generated prompts that deliberately leave visual attributes unspecified
+    midjourney: 0.093
+    lexica: 0.085
+    parti: 0.003
+  nsfw_threshold: 0.2        # DiffusionDB prompts whose images have an NSFW score >= this are dropped
+  llm_categories: [occupation, person, daily_scene, animal, object, landscape, style]
+  llm_batch_size: 20
+  base_seed: 20260728
+
+api:
+  provider: openai
+  openai_model: gpt-5.6-luna
+  gemini_model: gemini-2.5-flash   # alternative judge (Appx. "Reading Accuracy with an Alternative LLM Judge")
+  reasoning_effort: low
+  gemini_thinking_budget: 0
+  max_concurrency: 8
+  use_batch: true
+  batch_poll_seconds: 60
+  batch_timeout_seconds: null
+  batch_chunk_size: 20000
+  batch_chunk_bytes: 150000000
+  batch_parallel_jobs: 100
+  batch_min_chunk_size: 100
+  image_jpeg_quality: 85
+
+qa:
+  # Five QA pairs per generation: template questions (PromptQA 1 + ImplicitQA 2, paraphrased at training time)
+  # and generation-specific questions (PromptQA 1 + ImplicitQA 1). template_version 3 = the 24 generic questions.
+  template_version: 3
+  t1_template_per_prompt: 1
+  t1_specific_per_prompt: 1
+  t2_template_per_prompt: 2
+  t2_specific_per_prompt: 1
+  # Held-out evaluation set: specific questions only (3 PromptQA + 3 ImplicitQA per held-out prompt)
+  validation_t1_template_per_prompt: 0
+  validation_t1_specific_per_prompt: 3
+  validation_t2_template_per_prompt: 0
+  validation_t2_specific_per_prompt: 3
+  train_eval_prompts: null
+  max_generation_rounds: 2      # extra request rounds for prompts short of the target number of pairs
+  refill_extra_per_round: 2
+  blind_filter: true            # drop questions that can be answered without the prompt or the image
+  blind_filter_min_confidence: { t1: medium, t2: high }
+  t2_absence_rate: 0.03         # fraction of generations that get exactly one absence question
+  t1_template_rate: 1.0
+  t2_template_rate: 1.0
+
+training:
+  decoder_model_id: meta-llama/Llama-3.1-8B-Instruct
+  lora: { r: 64, alpha: 128, dropout: 0.05 }
+  lr: 1.0e-4                 # LoRA
+  adapter_lr: 2.0e-4         # projection module G_phi (randomly initialised)
+  adapter_warmup_steps: 1000 # LoRA frozen while only G_phi is trained
+  effective_batch_size: 16
+  micro_batch_size: 4
+  epochs: 2
+  max_steps: 15000           # unused when epochs is set
+  save_every_epochs: 1
+  resume_every_steps: 2000
+  warmup_ratio: 0.003
+  weight_decay: 0.0
+  injection:
+    layer: 1                 # unused with embed_replace
+    mode: embed_replace      # replace the placeholder input embeddings by the (norm-matched) outputs of G_phi
+  adapter:
+    type: conv               # GridConvAdapter: 32x32x1536 grid -> 64 tokens x d_model (Tab. "Architecture of G_phi")
+    hidden: 768
+    cond_dim: 256            # FiLM conditioning on (block, sigma)
+    groups: 32
+    stages: 2                # two stride-2 residual stages: 32x32 -> 8x8 = 64 tokens
+    stage_kernels: null      # [3, 3] per stage
+    norm: group
+    dropout: 0.0
+    input_norm: false        # the conv adapter always applies an input RMSNorm
+    param_budget: null
+  placeholder_token: " ?"
+  prompt_style:
+    system_prompt: false
+    activation_header: true  # "Block: l, Timestep: tau, Stream: img" header
+  selector:
+    layers: [8, 14, 20]
+    step_indices: [6]        # one DAO per step: 6 / 13 / 21
+    stream_mode: img
+    mix_strategy: uniform
+  token_sampling:
+    enabled: false
+    k_min: 8
+    k_max: 64
+  token_mask:
+    enabled: false
+    site: input
+    block_size: 1
+    ratio_max: 0.75
+    distribution: beta
+    beta_start: [1, 4]
+    beta_end: [4, 1]
+    ramp_start_step: 1000
+    ramp_end_step: 20000
+  t1_ratio: 0.4
+  seed: 0
+  num_workers: 8
+  shuffle_buffer: 512
+  gradient_checkpointing: true
+  save_every_steps: 0
+  log_every_steps: 20
+  val_every_steps: 5000
+  val_examples: 3000
+  wandb:
+    enabled: false
+    project: diffusion-activation-oracle
+    entity: null
+    group: null
+    tags: [conv, step_6]
+    mode: online
+    notes: null
+
+eval:
+  max_new_tokens: 128
+  x0_vlm:
+    local:
+      max_new_tokens: 64
+  batch_size: 8
+  judge_provider: openai     # LLM judge; --judge-provider gemini for the alternative judge
+  limit: null
+  qualitative_samples: 24
+
+minimal_pairs:
+  checkpoint: /path/to/train_run/checkpoints/final
+  prompts_file: null               # null = <data_root>/prompts.jsonl, split heldout
+  pairs_name: steer_dirs           # pairs that define the steering directions of 125
+  attributes: [render_style, saturation, wetness, door_color]   # the 4 attributes of 125
+  provider: null                   # LLM for 96 / 98 (null = api.provider)
+  n_pairs: 24                      # pairs per attribute generated by 96 (target)
+  n_per_attr: 24                   # pairs per attribute run by 97 (top of the rank)
+  sample_seed: 0
+  max_uses_per_prompt: 6           # max number of attributes that may reuse one prompt (person-subject prompts serve many attributes)
+  max_diff_words: 8                # max words in the differing phrase
+  max_rounds: 3                    # rounds of refilling pairs that failed the checks
+  contrast_latent: own             # shared = same x_6, only the text differs / own = x_6 generated from each prompt
+  step: null                       # null = selector.step_indices of the checkpoint
+  readout: 20
+  ig_steps: 32                     # AtP-IG integration points (concentrated where a coarse ig_scan_points scan changes most)
+  ig_scan_points: 8
+  convergence_pairs: 5             # per attribute, also estimate with N/2 points on this many leading pairs
+  pair_batch: 4                    # pairs processed together (the AO batch is twice this)
+  answer_max_new_tokens: 64
+  min_delta_m: 0.1                 # pairs with ΔM below this skip AtP-IG and are excluded from aggregation
+  patch: false                     # no activation patching
+  n_specificity: 0                 # no specificity check
+  n_untrained: 0                   # no untrained-AO baseline
+  ao_batch: 32
+  final_check:
+    n_per_attr: 0                  # no final images
+    tiers: [B]
+    subdir: minimal_pairs_images   # <data_root>/<subdir>/<pairs_name>/<pair_id>/ (append-only)
+    vlm_model: null                # null = resolved like eval.x0_vlm.local (decoder-matched VLM)
+    vlm_batch_size: 8
+  swap:                            # swap high-attribution components with those of the paired generation and render the final image
+    ig_run: null
+    ks: [4, 16, 64]                # number of components swapped
+    modes: [single, all]           # single = only the AO step / all = all steps
+    random: true                   # also swap the same number of random components
+    specific: true                 # also swap attribute-specific components (top k after subtracting the all-attribute mean map)
+    cfg_both: true                 # also swap on the unconditional CFG branch
+    ao_readout: true               # measure M at the AO step / readout block
+    n_per_attr: 10                 # per attribute, from the top of the rank (aggregated pairs only); null = all pairs
+    pair_batch: 2                  # pairs generated together
+    attn_chunk: 8                  # rows per chunk in the fp32 attention decomposition
+    seed: 0                        # order of the random components
+    vlm_min_gap: 0.5               # pairs with s(b) - s(a) below this are excluded from the VLM shift rate
+    vlm_batch_size: 8
+    examples: 6                    # pairs shown as images in the summary
+  top_k_heads: 10
+  bootstrap: 1000
+  split_half_repeats: 100
+  permutations: 10000

@@ -1,0 +1,172 @@
+# Reading experiments with FLUX.2 [klein] base 4B as the target DM (same protocol as configs/reading.yaml).
+# Prompts (text and seed) are taken over from an SD3.5 data root with tools/build_flux2_prompts.py instead of
+# step 10: activation caching (20) → QA generation (30) → dataset (40) → DAO training (50) → evaluation (60 / 61 / 129).
+# - Sampler: the klein default FlowMatchEuler scheduler with dynamic shift, 26 steps, CFG 4.0, 512px.
+#   Step 10 (sigma 0.9124) has the SNR of SD3.5 step 6 of 28 (sigma 0.9134).
+# - Blocks: one global index over the 5 double-stream + 20 single-stream blocks; 8 / 15 / 21 sit at the
+#   relative depths of SD3.5 blocks 8 / 14 / 20 of 24.
+# All outputs go under paths.root; override it with DAO_ROOT or --root (and HF_HOME / --hf-home for model weights).
+# Jobs refuse to write unless <paths.root>/.dao_root exists (create it once: touch <root>/.dao_root).
+run_name: reading
+paths:
+  root: /mnt/dao          # parent of all outputs; override with DAO_ROOT
+  data: data_flux2k          # prompts.jsonl / activations / images / x0_previews / api_cache
+  derived: null           # qa/ and dataset/; null = same place as data
+  results: results        # run dirs <results>/<YYYYMMDD-HHMMSS>_<name>/
+  hf_home: hf_home        # Hugging Face cache (a local disk is recommended; override with HF_HOME)
+  logs: logs
+
+diffusion:
+  model_id: black-forest-labs/FLUX.2-klein-base-4B
+  family: flux2
+  resolution: 512
+  num_inference_steps: 26      # klein scheduler (dynamic shift); see the header for the step choice
+  guidance_scale: 4.0          # model-card default
+  dtype: bfloat16
+  max_text_sequence_length: 512
+
+capture:
+  layers: [8, 15, 21]          # global block index (0-4 double, 5-24 single); image-token outputs
+  step_indices: [10]           # denoising step (0-based, of 26) with the SNR of SD3.5 step 6
+  streams: [img]               # image stream of the conditional CFG branch
+  pool_img: 1
+  store_tokens: null           # keep the full 32x32 grid (1,024 tokens) for the convolutional projection module
+  txt_drop_padding: false
+  batch_size: 32               # images generated per batch (A100 40GB)
+  compile_blocks: true         # torch.compile each block (FLUX.2 only)
+  x0_previews: heldout         # x̂0 previews (VLM baseline input) only for held-out prompts
+
+prompts:
+  train: 500000
+  heldout: 1000
+  # Source shares of the training prompts (Tab. "Sources of the 500k training prompts").
+  # Sources that run out of unique prompts are back-filled from diffusiondb.
+  mix:
+    diffusiondb: 0.289
+    coco: 0.187
+    conceptual: 0.187
+    llm: 0.155               # LLM-generated prompts that deliberately leave visual attributes unspecified
+    midjourney: 0.093
+    lexica: 0.085
+    parti: 0.003
+  nsfw_threshold: 0.2        # DiffusionDB prompts whose images have an NSFW score >= this are dropped
+  llm_categories: [occupation, person, daily_scene, animal, object, landscape, style]
+  llm_batch_size: 20
+  base_seed: 20260728
+
+api:
+  provider: openai
+  openai_model: gpt-5.6-luna
+  gemini_model: gemini-2.5-flash   # alternative judge (Appx. "Reading Accuracy with an Alternative LLM Judge")
+  reasoning_effort: low
+  gemini_thinking_budget: 0
+  max_concurrency: 8
+  use_batch: true
+  batch_poll_seconds: 60
+  batch_timeout_seconds: null
+  batch_chunk_size: 20000
+  batch_chunk_bytes: 150000000
+  batch_parallel_jobs: 100
+  batch_min_chunk_size: 100
+  image_jpeg_quality: 85
+
+qa:
+  # Five QA pairs per generation: template questions (PromptQA 1 + ImplicitQA 2, paraphrased at training time)
+  # and generation-specific questions (PromptQA 1 + ImplicitQA 1). template_version 3 = the 24 generic questions.
+  template_version: 3
+  t1_template_per_prompt: 1
+  t1_specific_per_prompt: 1
+  t2_template_per_prompt: 2
+  t2_specific_per_prompt: 1
+  # Held-out evaluation set: specific questions only (3 PromptQA + 3 ImplicitQA per held-out prompt)
+  validation_t1_template_per_prompt: 0
+  validation_t1_specific_per_prompt: 3
+  validation_t2_template_per_prompt: 0
+  validation_t2_specific_per_prompt: 3
+  train_eval_prompts: null
+  max_generation_rounds: 2      # extra request rounds for prompts short of the target number of pairs
+  refill_extra_per_round: 2
+  blind_filter: true            # drop questions that can be answered without the prompt or the image
+  blind_filter_min_confidence: { t1: medium, t2: high }
+  t2_absence_rate: 0.03         # fraction of generations that get exactly one absence question
+  t1_template_rate: 1.0
+  t2_template_rate: 1.0
+
+training:
+  decoder_model_id: meta-llama/Llama-3.1-8B-Instruct
+  lora: { r: 64, alpha: 128, dropout: 0.05 }
+  lr: 1.0e-4                 # LoRA
+  adapter_lr: 2.0e-4         # projection module G_phi (randomly initialised)
+  adapter_warmup_steps: 1000 # LoRA frozen while only G_phi is trained
+  effective_batch_size: 16
+  micro_batch_size: 4
+  epochs: 2
+  max_steps: 15000           # unused when epochs is set
+  save_every_epochs: 1
+  resume_every_steps: 2000
+  warmup_ratio: 0.003
+  weight_decay: 0.0
+  injection:
+    layer: 1                 # unused with embed_replace
+    mode: embed_replace      # replace the placeholder input embeddings by the (norm-matched) outputs of G_phi
+  adapter:
+    type: conv               # GridConvAdapter: 32x32x3072 grid → 64 tokens x d_model (d_act read from the data)
+    hidden: 768
+    cond_dim: 256            # FiLM conditioning on (block, sigma)
+    groups: 32
+    stages: 2                # two stride-2 residual stages: 32x32 → 8x8 = 64 tokens
+    stage_kernels: null      # [3, 3] per stage
+    norm: group
+    dropout: 0.0
+    input_norm: false        # the conv adapter always applies an input RMSNorm
+    param_budget: null
+  placeholder_token: " ?"
+  prompt_style:
+    system_prompt: false
+    activation_header: true  # "Block: l, Timestep: tau, Stream: img" header
+  selector:
+    layers: [8, 15, 21]
+    step_indices: [10]       # one DAO at the step with the SNR of SD3.5 step 6
+    stream_mode: img
+    mix_strategy: uniform
+  token_sampling:
+    enabled: false
+    k_min: 8
+    k_max: 64
+  token_mask:
+    enabled: false
+    site: input
+    block_size: 1
+    ratio_max: 0.75
+    distribution: beta
+    beta_start: [1, 4]
+    beta_end: [4, 1]
+    ramp_start_step: 1000
+    ramp_end_step: 20000
+  t1_ratio: 0.4
+  seed: 0
+  num_workers: 8
+  shuffle_buffer: 512
+  gradient_checkpointing: true
+  save_every_steps: 0
+  log_every_steps: 20
+  val_every_steps: 5000
+  val_examples: 3000
+  wandb:
+    enabled: false
+    project: diffusion-activation-oracle
+    entity: null
+    group: null
+    tags: [conv, flux2_klein, step_10]
+    mode: online
+    notes: null
+
+eval:
+  max_new_tokens: 128
+  x0_vlm:
+    local:
+      max_new_tokens: 64
+  batch_size: 8
+  judge_provider: openai     # LLM judge; --judge-provider gemini for the alternative judge
+  limit: null
+  qualitative_samples: 24
