@@ -9,7 +9,7 @@ The package name in the code is `diffusion_ao`; "AO" and "oracle" in the code re
 
 ## Links
 
-- Paper (arXiv): [Interpreting Diffusion Model Activations in Natural Language](https://arxiv.org/abs/2611.28621v2)
+- Paper (arXiv): [Interpreting Diffusion Model Activations in Natural Language](https://arxiv.org/abs/2611.28621)
 - Model: [yamanoko/Llama-3.1-8B-DAO-SD3.5-Medium](https://huggingface.co/yamanoko/Llama-3.1-8B-DAO-SD3.5-Medium)
 - Data: [yamanoko/DAO-SD3.5-Medium-data](https://huggingface.co/datasets/yamanoko/DAO-SD3.5-Medium-data)
 
