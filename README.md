@@ -7,6 +7,11 @@ activations of Stable Diffusion 3.5 Medium, and its use for (i) reading activati
 
 The package name in the code is `diffusion_ao`; "AO" and "oracle" in the code refer to DAO.
 
+## Hugging Face
+
+- Model: [yamanoko/Llama-3.1-8B-DAO-SD3.5-Medium](https://huggingface.co/yamanoko/Llama-3.1-8B-DAO-SD3.5-Medium)
+- Data: [yamanoko/DAO-SD3.5-Medium-data](https://huggingface.co/datasets/yamanoko/DAO-SD3.5-Medium-data)
+
 ## Setup
 
 ```bash
